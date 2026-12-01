@@ -15,9 +15,9 @@ source "$ROOT/emsdk/emsdk_env.sh" > /dev/null
 cd "$ROOT/godot"
 emcc --version | head -1
 
-# Modules the game needs: gdscript, text_server_fb + freetype (the engine expects a text
-# server), mbedtls (core crypto). Everything else goes.
-OFF=(astcenc basis_universal bcdec betsy bmp camera csg cvtt dds enet etcpak fbx glslang gltf
+# The only module the game needs is gdscript: it draws its own pixel font (so no text server,
+# fonts or freetype) and never goes online (no mbedtls). Everything else goes.
+OFF=(freetype mbedtls text_server_fb astcenc basis_universal bcdec betsy bmp camera csg cvtt dds enet etcpak fbx glslang gltf
   godot_physics_2d godot_physics_3d gridmap hdr interactive_music jolt_physics jpg jsonrpc ktx
   lightmapper_rd meshoptimizer mobile_vr mono mp3 msdfgen multiplayer navigation_2d navigation_3d
   noise objectdb_profiler ogg openxr raycast regex svg text_server_adv tga theora tinyexr upnp

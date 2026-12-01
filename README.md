@@ -132,7 +132,7 @@ npx http-server build/web -p 8139      # in PowerShell: npx.cmd http-server buil
 
 Then open http://localhost:8139.
 
-The Web export uses a trimmed engine (`export_templates/web_release_trimmed.zip`, about 4.4 MB
+The Web export uses a trimmed engine (`export_templates/web_release_trimmed.zip`, about 4.1 MB
 gzipped instead of 10 MB): 2D, GDScript and audio only, without deprecated APIs. If the game ever
 needs something it leaves out, rebuild it with `tools/build-web-template.sh` (see the top of the
 script) or remove `custom_template/release` from `export_presets.cfg` to use the stock engine.
