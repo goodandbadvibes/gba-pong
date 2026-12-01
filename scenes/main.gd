@@ -36,6 +36,7 @@ const GEM_LIFE := 10.0
 const MULTI_SPREAD := 0.35
 const ROUND_END_TIME := 1.8
 const SCREEN_LOCK := 0.35
+const MAX_STEP := 0.1
 const MAP_ANIM := Screens.MAP_ANIM
 const DRONE_W := 3
 const DRONE_H := 14
@@ -161,6 +162,7 @@ var rng := RandomNumberGenerator.new()
 ## Randomness for purely visual touches (screen shake, burning sparks), kept apart from rng so the
 ## gameplay sequence does not depend on how often the screen is drawn.
 var fx_rng := RandomNumberGenerator.new()
+var _applied_mute: Variant = null
 
 # Debug menu
 var menu_open: bool = false
@@ -212,7 +214,11 @@ func _migrate_old_saves() -> void:
 func _process(delta: float) -> void:
 	blink += delta
 	side_col[1] = foe_color()
-	AudioServer.set_bus_mute(0, tuning.get_value("sound") < 1.0)
+	var muted: bool = tuning.get_value("sound") < 1.0
+	if muted != _applied_mute:
+		# Only when it changes: on the web each change reaches the browser audio.
+		_applied_mute = muted
+		AudioServer.set_bus_mute(0, muted)
 	if music:
 		# The round-end banner keeps the round's loop; the next screen picks its own.
 		if state != State.ROUND_END:
@@ -225,7 +231,8 @@ func _process(delta: float) -> void:
 		var touch_dir: float = 0.0
 		for dir in button_touches.values():
 			touch_dir += dir
-		simulate(delta, clampf(Input.get_axis("ui_up", "ui_down") + touch_dir, -1.0, 1.0))
+		# A long frame (tab switch, slow device) never advances the game by more than 0.1 s at once.
+		simulate(minf(delta, MAX_STEP), clampf(Input.get_axis("ui_up", "ui_down") + touch_dir, -1.0, 1.0))
 	queue_redraw()
 
 
@@ -247,6 +254,9 @@ func _prefetch_music() -> void:
 		music.prefetch(round_intensity + games + 1, "game", games + 1)
 	elif state != State.TITLE and state != State.RUN_OVER:
 		music.prefetch(round_intensity, "game", 0)
+	else:
+		# NEW RUN starts level 1 straight away.
+		music.prefetch(1 + (1 if Run.is_boss(1, int(tuning.get_value("boss_every"))) else 0), "game", 0)
 	music.prefetch(0, "map")
 	music.prefetch(0, "shop")
 	music.prefetch(0, "game")
@@ -329,9 +339,56 @@ func title_choose(index: int) -> void:
 		run.resume()
 		if run.foe.is_empty():
 			run.foe = Foes.roll(rng, is_boss())
-		_enter_map(false)
+		_restore_screen()
 	else:
 		start_run()
+
+
+## Saved with a suspended run: the upgrade or shop choice on screen, so CONTINUE comes back to it
+## (the round before it was already counted, so skipping it would lose the pick).
+func _remember_screen() -> void:
+	match state:
+		State.UPGRADE:
+			run.pending_screen = {"screen": "upgrade", "offers": offers.duplicate(), "revive": revive_pick}
+		State.SHOP:
+			run.pending_screen = {"screen": "shop", "offers": shop_offers.duplicate()}
+		_:
+			run.pending_screen = {}
+
+
+func _restore_screen() -> void:
+	var pending: Dictionary = run.pending_screen
+	run.pending_screen = {}
+	var saved: Array = []
+	for id in pending.get("offers", []):
+		if id is String:
+			saved.append(id)
+	match pending.get("screen", ""):
+		"upgrade":
+			var known: Array = saved.filter(func(id: String) -> bool: return Upgrades.DEFS.has(id))
+			if not known.is_empty():
+				offers.assign(known)
+				offer_index = 0
+				revive_pick = bool(pending.get("revive", false))
+				state = State.UPGRADE
+				screen_lock = SCREEN_LOCK
+				return
+		"shop":
+			var known: Array = saved.filter(func(id: String) -> bool: return Relics.DEFS.has(id))
+			if not known.is_empty():
+				shop_offers.assign(known)
+				shop_index = 0
+				state = State.SHOP
+				screen_lock = SCREEN_LOCK
+				return
+	_enter_map(false)
+
+
+## Switching apps or tabs mid-game pauses it, instead of the ball flying on unwatched.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		if in_round() and not paused and not menu_open:
+			set_paused(true)
 
 
 func _input(event: InputEvent) -> void:
@@ -393,7 +450,7 @@ func _touch(event: InputEvent) -> void:
 	touch_seen = true
 	var drag := event as InputEventScreenDrag
 	if drag:
-		if drag.index == swipe_index and not menu_open and not paused:
+		if drag.index == swipe_index and not menu_open and not paused and in_round():
 			pending_swipe += drag.relative.y * tuning.get_value("swipe_speed")
 		return
 
@@ -555,12 +612,14 @@ func pause_choose(index: int) -> void:
 			# Opens over the pause menu; closing it comes back here.
 			_toggle_menu()
 		"suspend":
+			_remember_screen()
 			run.suspend()
 			_leave_to_title()
 		"menu":
 			run_result = run.finish()
 			_leave_to_title()
 		"quit":
+			_remember_screen()
 			run.suspend()
 			get_tree().quit()
 
@@ -597,6 +656,7 @@ func _clear_field() -> void:
 
 
 func start_round() -> void:
+	pending_swipe = 0.0
 	scores = [0, 0]
 	run.games.assign([0, 0])
 	_clear_field()
@@ -924,7 +984,7 @@ func _tick_poison_areas(delta: float) -> void:
 		a.life -= delta
 		if a.life <= 0.0:
 			poison_areas.remove_at(i)
-		elif rng.randf() < 0.15:
+		elif rng.randf() < per_frame(0.15, delta):
 			particles.append({"pos": Vector2(PADDLE_X[a.side] + rng.randf_range(-2, PADDLE_W + 2), a.y + rng.randf_range(-a.size / 2.0, a.size / 2.0)),
 				"vel": Vector2(0, -12), "life": 0.3, "color": upgrade_color("venom")})
 
@@ -999,7 +1059,7 @@ func _move_ball(ball: Ball, delta: float) -> void:
 	ball.trail.push_front(ball.pos)
 	if ball.trail.size() > 5:
 		ball.trail.pop_back()
-	if (ball.flame or ball.slime or ball.venom) and rng.randf() < 0.5:
+	if (ball.flame or ball.slime or ball.venom) and rng.randf() < per_frame(0.5, delta):
 		var col: Color = upgrade_color("flame") if ball.flame else (upgrade_color("slime") if ball.slime else upgrade_color("venom"))
 		particles.append({"pos": ball.pos + Vector2(rng.randf_range(0, BALL), rng.randf_range(0, BALL)),
 			"vel": Vector2(rng.randf_range(-10, 10), -20.0 if ball.flame else 25.0), "life": 0.25, "color": col})
@@ -1047,9 +1107,12 @@ static func _heading_to(ball: Ball) -> int:
 
 
 func _overlaps_paddle(ball: Ball, side: int) -> bool:
-	var top: float = paddle_top(side)
-	return ball.pos.x < PADDLE_X[side] + PADDLE_W and ball.pos.x + BALL > PADDLE_X[side] \
-		and ball.pos.y < top + paddle_height(side) and ball.pos.y + BALL > top
+	if ball.pos.x >= PADDLE_X[side] + PADDLE_W or ball.pos.x + BALL <= PADDLE_X[side]:
+		return false
+	# Same test as before, with the paddle height worked out once instead of twice.
+	var h: float = paddle_height(side)
+	var top: float = paddle_cy[side] - h / 2.0
+	return ball.pos.y < top + h and ball.pos.y + BALL > top
 
 
 ## Sends a ball back toward the other side, angled by where it hit (center_y +- half).
@@ -1294,11 +1357,15 @@ func _turret_pass(ball: Ball) -> void:
 	var reach: float = tuning.get_value("unit_range")
 	var center: Vector2 = ball.pos + Vector2.ONE * BALL / 2.0
 	var id: int = ball.get_instance_id()
-	for u in units.duplicate():
+	# Index loop in list order (no copy per ball step). A destroyed temporary turret leaves the
+	# list, and then the next one has moved into its slot.
+	var i: int = 0
+	while i < units.size():
+		var u: Dictionary = units[i]
+		i += 1
 		if not u.alive:
 			continue
-		var inside: bool = center.distance_to(u.pos) <= reach
-		if not inside:
+		if center.distance_to(u.pos) > reach:
 			u.inside.erase(id)
 			continue
 		if u.inside.has(id):
@@ -1309,6 +1376,8 @@ func _turret_pass(ball: Ball) -> void:
 		elif ball.last_touch == 1 - u.side:
 			_zap(u.pos, center, Palette.BOSS)
 			_damage_unit(u)
+			if i - 1 < units.size() and units[i - 1] != u:
+				i -= 1
 
 
 func _turret_boost(u: Dictionary, ball: Ball, center: Vector2) -> void:
@@ -1348,6 +1417,7 @@ func _damage_unit(u: Dictionary) -> void:
 		units.erase(u)
 	else:
 		u.rebuild = tuning.get_value("unit_respawn") / (Relics.num("repair", "speed", 2.0) if u.side == 0 and run.has_relic("repair") else 1.0)
+		u.rebuild_total = u.rebuild
 
 
 func _ally_destroyed(at: Vector2, text: String) -> void:
@@ -1538,12 +1608,18 @@ func _tick_paddle_effects(delta: float) -> void:
 				effects[side].erase(name)
 		_move_paddle(side, 0.0)
 		# Sparks off a burning paddle. Spawned here, not while drawing, so they stop when paused.
-		if effects[side].has("burn") and fx_rng.randf() < 0.4:
+		if effects[side].has("burn") and fx_rng.randf() < per_frame(0.4, delta):
 			particles.append({"pos": Vector2(PADDLE_X[side] + fx_rng.randf_range(0, PADDLE_W), paddle_top(side) + fx_rng.randf_range(0, paddle_height(side))),
 				"vel": Vector2(fx_rng.randf_range(-8, 8), -30.0), "life": 0.3, "color": upgrade_color("flame")})
 
 
 # ---------------------------------------------------------------- effects
+
+## A chance tuned for one 60 fps frame, adjusted to this frame's length, so effects look the same
+## at any refresh rate (identical at 60 fps).
+static func per_frame(chance_at_60: float, delta: float) -> float:
+	return 1.0 - pow(1.0 - chance_at_60, delta * 60.0)
+
 
 func _shake(amount: float) -> void:
 	shake = maxf(shake, amount * tuning.get_value("shake"))
@@ -1576,7 +1652,7 @@ func _update_effects(delta: float) -> void:
 		var p: Dictionary = particles[i]
 		p.pos += p.vel * delta
 		# Debris keeps flying and falls; sparks slow down fast.
-		p.vel *= p.get("drag", 0.86)
+		p.vel *= pow(p.get("drag", 0.86), delta * 60.0)
 		p.vel.y += p.get("grav", 0.0) * delta
 		p.life -= delta
 		if p.life <= 0.0:
@@ -1591,7 +1667,17 @@ func _update_effects(delta: float) -> void:
 
 # ---------------------------------------------------------------- debug menu
 
+## The debug menu rows never change while the game runs, so they are built once.
+var _menu_cache: Array[Dictionary] = []
+
+
 func _menu_items() -> Array[Dictionary]:
+	if _menu_cache.is_empty():
+		_menu_cache = _build_menu_items()
+	return _menu_cache
+
+
+func _build_menu_items() -> Array[Dictionary]:
 	var items: Array[Dictionary] = []
 	for def in Tuning.DEFS:
 		items.append({"kind": "value", "key": def.key, "label": def.label})
@@ -1669,6 +1755,9 @@ func _menu_action(action: String, steps: int = 1) -> void:
 			match item.kind:
 				"spawn", "gem", "win_round", "lose_round", "shop":
 					_toggle_menu()
+					# Opened from the pause menu: these need the game running.
+					if paused:
+						set_paused(false)
 					if item.kind == "spawn":
 						spawn_powerup(item.type)
 					elif item.kind == "gem":
@@ -1853,7 +1942,7 @@ func _draw_unit(u: Dictionary) -> void:
 	var reach: float = tuning.get_value("unit_range")
 	if not u.alive:
 		# Rubble plus a bar that fills as it rebuilds.
-		var total: float = tuning.get_value("unit_respawn")
+		var total: float = maxf(0.01, u.get("rebuild_total", tuning.get_value("unit_respawn")))
 		draw_rect(Rect2(u.pos - Vector2(2, -1), Vector2(4, 2)), DIM)
 		if not u.temp:
 			draw_rect(Rect2(u.pos.x - 3, u.pos.y + 5, ceilf(6.0 * (1.0 - clampf(u.rebuild / total, 0.0, 1.0))), 1), DIM)
@@ -1984,9 +2073,26 @@ func _draw_powerup(type: int, pos: Vector2) -> void:
 	draw_icon(PU_INFO[type].icon, pos + Vector2.ONE, BG)
 
 
+static var _dither: Texture2D
+
+
+## White checkerboard the height of the screen: pixel (x, y) is set when x + y is even.
+static func _poison_dither() -> Texture2D:
+	if _dither == null:
+		var img := Image.create_empty(PADDLE_W + 4, H, false, Image.FORMAT_LA8)
+		for y in H:
+			for x in PADDLE_W + 4:
+				if (x + y) % 2 == 0:
+					img.set_pixel(x, y, Color.WHITE)
+		_dither = ImageTexture.create_from_image(img)
+	return _dither
+
+
+const GEM_ICON := ["00100", "01110", "11111", "01110", "00100"]
+
+
 func _draw_gem(pos: Vector2) -> void:
-	var rows: Array = ["00100", "01110", "11111", "01110", "00100"]
-	draw_icon(rows, pos, GEM_COL)
+	draw_icon(GEM_ICON, pos, GEM_COL)
 	if fmod(blink, 0.6) < 0.15:
 		draw_rect(Rect2(pos + Vector2(2, 1), Vector2.ONE), WHITE)
 
@@ -2057,11 +2163,11 @@ func _draw_poison_areas() -> void:
 		var x: float = PADDLE_X[a.side] - 2
 		var top: int = int(maxf(TOP, a.y - a.size / 2.0))
 		var bottom: int = int(minf(BOTTOM, a.y + a.size / 2.0))
-		for y in range(top, bottom):
-			for dx in PADDLE_W + 4:
-				# Checkerboard dither keeps it readable under the paddle.
-				if (dx + y) % 2 == 0:
-					draw_rect(Rect2(x + dx, y, 1, 1), upgrade_color("venom").darkened(0.35))
+		if bottom > top:
+			# Checkerboard dither keeps it readable under the paddle. One texture region instead of a
+			# rectangle per pixel; rows are taken at their screen y so the pattern lines up the same.
+			draw_texture_rect_region(_poison_dither(), Rect2(x, top, PADDLE_W + 4, bottom - top),
+				Rect2(0, top, PADDLE_W + 4, bottom - top), upgrade_color("venom").darkened(0.35))
 
 
 ## Small icons with time bars on the second HUD line for each active paddle effect.

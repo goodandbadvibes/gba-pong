@@ -32,6 +32,9 @@ var second_wind_used: bool = false
 ## The free revive after the first lost round of a run.
 var revive_used: bool = false
 var shop_pending: bool = false
+## Set when a run is suspended on the upgrade or shop screen, so CONTINUE returns to the same choice:
+## {"screen": "upgrade" or "shop", "offers": [...], "revive": bool}. Empty otherwise.
+var pending_screen: Dictionary = {}
 
 var best_cleared: int = 0
 var gems: int = 0
@@ -53,6 +56,7 @@ func start() -> void:
 	second_wind_used = false
 	revive_used = false
 	shop_pending = false
+	pending_screen = {}
 	suspended = {}
 	save()
 
@@ -132,7 +136,8 @@ func finish() -> Dictionary:
 func to_dict() -> Dictionary:
 	return {"level": level, "cleared": cleared, "bosses": bosses, "shards": shards, "tithe": tithe,
 		"stacks": stacks.duplicate(), "cpu_stacks": cpu_stacks.duplicate(), "relics": relics.duplicate(), "streak": streak,
-		"second_wind_used": second_wind_used, "revive_used": revive_used, "shop_pending": shop_pending, "foe": foe.duplicate()}
+		"second_wind_used": second_wind_used, "revive_used": revive_used, "shop_pending": shop_pending, "foe": foe.duplicate(),
+		"pending_screen": pending_screen.duplicate(true)}
 
 
 func from_dict(d: Dictionary) -> void:
@@ -141,15 +146,29 @@ func from_dict(d: Dictionary) -> void:
 	bosses = int(d.get("bosses", 0))
 	shards = int(d.get("shards", 0))
 	tithe = int(d.get("tithe", 0))
-	stacks = _known(d.get("stacks", {}))
-	cpu_stacks = _known(d.get("cpu_stacks", {}))
-	foe = Dictionary(d.get("foe", {})).duplicate()
-	relics.assign(d.get("relics", []))
+	stacks = _known(_dict(d.get("stacks")))
+	cpu_stacks = _known(_dict(d.get("cpu_stacks")))
+	foe = _dict(d.get("foe")).duplicate()
+	if not foe.get("name") is String or not foe.get("color") is Color:
+		foe = {}
+	# Relics a newer version of the game no longer has are dropped, like upgrades.
+	relics.clear()
+	var saved_relics: Variant = d.get("relics", [])
+	if saved_relics is Array:
+		for id in saved_relics:
+			if id is String and Relics.DEFS.has(id) and not relics.has(id):
+				relics.append(id)
+	pending_screen = _dict(d.get("pending_screen")).duplicate(true)
 	streak = int(d.get("streak", 0))
 	second_wind_used = bool(d.get("second_wind_used", false))
 	revive_used = bool(d.get("revive_used", false))
 	shop_pending = bool(d.get("shop_pending", false))
 	games.assign([0, 0])
+
+
+## The value if it is a Dictionary, else an empty one (guards against damaged save data).
+static func _dict(value: Variant) -> Dictionary:
+	return value if value is Dictionary else {}
 
 
 ## Drops upgrades a newer version of the game no longer has (from older suspended runs).
@@ -200,4 +219,4 @@ func load_saved() -> void:
 	if cfg.load(SAVE_PATH) == OK:
 		best_cleared = int(cfg.get_value("save", "best_cleared", 0))
 		gems = int(cfg.get_value("save", "gems", 0))
-		suspended = cfg.get_value("save", "suspended", {})
+		suspended = _dict(cfg.get_value("save", "suspended", {}))

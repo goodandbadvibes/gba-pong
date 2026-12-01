@@ -96,6 +96,10 @@ const DEFS := [
 ]
 
 var values: Dictionary = {}
+## Bumped on every change, so other code can cache things worked out from the settings.
+var version: int = 0
+## DEFS by key, for quick lookups.
+static var _by_key: Dictionary = {}
 
 
 func _init() -> void:
@@ -103,6 +107,7 @@ func _init() -> void:
 
 
 func reset() -> void:
+	version += 1
 	for def in DEFS:
 		values[def.key] = def.default
 
@@ -112,6 +117,7 @@ func get_value(key: String) -> float:
 
 
 func set_value(key: String, value: float) -> void:
+	version += 1
 	var def: Dictionary = _def(key)
 	# Snap to steps counted from the minimum, so odd-only settings (best of 1, 3, 5...) stay odd.
 	values[key] = clampf(def.min + snappedf(value - def.min, def.step), def.min, def.max)
@@ -151,6 +157,11 @@ func load_saved() -> void:
 
 
 func _def(key: String) -> Dictionary:
+	if _by_key.is_empty():
+		for def in DEFS:
+			_by_key[def.key] = def
+	if _by_key.has(key):
+		return _by_key[key]
 	for def in DEFS:
 		if def.key == key:
 			return def

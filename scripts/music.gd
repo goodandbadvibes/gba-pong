@@ -17,8 +17,8 @@ const SAMPLES_PER_FRAME := 1000
 const MENU_SAMPLES_PER_FRAME := 4000
 ## Samples per frame when the screen is waiting in silence for its loop (done in well under a second).
 const URGENT_SAMPLES_PER_FRAME := 8000
-## Float-to-8-bit samples converted per frame once a loop is rendered.
-const CONVERT_PER_FRAME := 12000
+## Once a loop is rendered, it is converted to 8-bit at this many times the render budget per frame.
+const CONVERT_FACTOR := 3
 const CACHE_MAX := 16
 const PREFETCH_MAX := 6
 const MAX_BPM := 200.0
@@ -47,6 +47,10 @@ var tuning: Tuning
 var player: AudioStreamPlayer
 var jingle_player: AudioStreamPlayer
 var _jingles: Dictionary = {}
+var _jingle_job: Dictionary = {}
+var _applied_volume: float = -1.0
+var _spec_memo: Dictionary = {}
+var _spec_version: int = -1
 var current_key: String = ""
 ## The loop the current screen wants; empty once it plays.
 var wanted_key: String = ""
@@ -75,11 +79,15 @@ func _process(_delta: float) -> void:
 	if tuning == null:
 		return
 	_ensure_player()
-	var volume: float = tuning.get_value("music_volume") / 100.0
-	player.volume_db = linear_to_db(volume * 0.8) if volume > 0.0 else -80.0
-	jingle_player.volume_db = player.volume_db
+	var volume: float = tuning.get_value("music_volume")
+	if volume != _applied_volume:
+		# Only touch the players when the setting changes (on the web each change reaches the browser).
+		_applied_volume = volume
+		player.volume_db = linear_to_db(volume / 100.0 * 0.8) if volume > 0.0 else -80.0
+		jingle_player.volume_db = player.volume_db
 	if _job.is_empty():
 		if _queue.is_empty():
+			_jingle_work(background_budget)
 			return
 		_start_job(_queue.pop_front())
 	var urgent: bool = _job.key == wanted_key
@@ -89,6 +97,17 @@ func _process(_delta: float) -> void:
 
 ## Describes the loop for a track, intensity (game track) and games played in the level.
 func spec(intensity: int, track: String = "game", games: int = 0) -> Dictionary:
+	# The game asks for the same few specs every frame: remember them until a setting changes.
+	if _spec_version != tuning.version:
+		_spec_version = tuning.version
+		_spec_memo.clear()
+	var memo_key: String = track + str(intensity * 1000 + games)
+	if not _spec_memo.has(memo_key):
+		_spec_memo[memo_key] = _make_spec(intensity, track, games)
+	return _spec_memo[memo_key]
+
+
+func _make_spec(intensity: int, track: String, games: int) -> Dictionary:
 	# Map and shop music doesn't change with the level, so every level shares one cached loop.
 	var level: int = effective_intensity(intensity) if track == "game" else 0
 	var bpm: float = track_bpm(track, level, games)
@@ -156,7 +175,8 @@ func _work(budget: int) -> bool:
 	if _job.next < _job.events.size():
 		_render_some(budget)
 		return false
-	return _convert_some(CONVERT_PER_FRAME)
+	# Converting is cheaper per sample than rendering, so it gets a few times the budget.
+	return _convert_some(budget * CONVERT_FACTOR)
 
 
 func _convert_some(budget: int) -> bool:
@@ -262,28 +282,47 @@ func _render_some(budget: int) -> bool:
 		var noise: float = _job.noise
 		var stop: int = mini(length, k + budget)
 		budget -= stop - k
-		while k < stop:
-			var t: float = float(k) / RATE
-			var prev: float = phase
-			phase += lerpf(e.f0, e.f1, float(k) / length) / RATE
-			var frac: float = phase - floorf(phase)
-			var v: float
-			match e.kind:
-				"square":
-					v = 1.0 if frac < e.duty else -1.0
-				"wave":
-					# Triangle on a 4-bit wave table, like the GBA wave channel.
-					v = roundf((1.0 - 4.0 * absf(frac - 0.5)) * 7.5) / 7.5
-				_:
-					if floorf(phase) != floorf(prev):
-						var bit: int = (lfsr ^ (lfsr >> 1)) & 1
-						lfsr = (lfsr >> 1) | (bit << 14)
-						noise = 1.0 if lfsr & 1 else -1.0
-					v = noise
-			# Quick release over the last 5% so notes end without clicks; wrap for a seamless loop.
-			var release: float = clampf((length - k) / (length * 0.05 + 1.0), 0.0, 1.0)
-			buf[(e.start + k) % size] += v * e.amp * exp(-t / e.decay) * release
-			k += 1
+		# Note fields as typed locals and one loop per wave kind: the per-sample math is exactly
+		# the same as before (so the audio is bit-identical), minus dictionary reads and string matches.
+		var f0: float = e.f0
+		var f1: float = e.f1
+		var amp: float = e.amp
+		var decay: float = e.decay
+		var start: int = e.start
+		var kind: String = e.kind
+		if kind == "square":
+			var duty: float = e.duty
+			while k < stop:
+				var t: float = float(k) / RATE
+				phase += lerpf(f0, f1, float(k) / length) / RATE
+				var frac: float = phase - floorf(phase)
+				var v: float = 1.0 if frac < duty else -1.0
+				# Quick release over the last 5% so notes end without clicks; wrap for a seamless loop.
+				var release: float = clampf((length - k) / (length * 0.05 + 1.0), 0.0, 1.0)
+				buf[(start + k) % size] += v * amp * exp(-t / decay) * release
+				k += 1
+		elif kind == "wave":
+			while k < stop:
+				var t: float = float(k) / RATE
+				phase += lerpf(f0, f1, float(k) / length) / RATE
+				var frac: float = phase - floorf(phase)
+				# Triangle on a 4-bit wave table, like the GBA wave channel.
+				var v: float = roundf((1.0 - 4.0 * absf(frac - 0.5)) * 7.5) / 7.5
+				var release: float = clampf((length - k) / (length * 0.05 + 1.0), 0.0, 1.0)
+				buf[(start + k) % size] += v * amp * exp(-t / decay) * release
+				k += 1
+		else:
+			while k < stop:
+				var t: float = float(k) / RATE
+				var prev: float = phase
+				phase += lerpf(f0, f1, float(k) / length) / RATE
+				if floorf(phase) != floorf(prev):
+					var bit: int = (lfsr ^ (lfsr >> 1)) & 1
+					lfsr = (lfsr >> 1) | (bit << 14)
+					noise = 1.0 if lfsr & 1 else -1.0
+				var release: float = clampf((length - k) / (length * 0.05 + 1.0), 0.0, 1.0)
+				buf[(start + k) % size] += noise * amp * exp(-t / decay) * release
+				k += 1
 		if k >= length:
 			_job.next += 1
 			k = 0
@@ -310,9 +349,14 @@ func _finish_job() -> void:
 	_job = {}
 	_cache[key] = wav
 	_cache_order.append(key)
-	while _cache_order.size() > CACHE_MAX:
+	# Drop the oldest loops, but never the one playing (it goes back to the end of the line).
+	var checked: int = 0
+	while _cache_order.size() > CACHE_MAX and checked < _cache_order.size():
 		var old: String = _cache_order.pop_front()
-		if old != current_key:
+		checked += 1
+		if old == current_key:
+			_cache_order.append(old)
+		else:
 			_cache.erase(old)
 	if key == wanted_key:
 		_switch_to(key)
@@ -344,43 +388,104 @@ func play_jingle(win: bool) -> void:
 func jingle(win: bool) -> AudioStreamWAV:
 	var name: String = "win" if win else "lose"
 	if not _jingles.has(name):
+		# Not built in the background yet: build it now.
+		if _jingle_job.get("name", "") == name:
+			_jingle_job = {}
 		_jingles[name] = _synth(JINGLES[name])
 	return _jingles[name]
 
 
-## Renders a short one-shot from note rows.
-static func _synth(notes: Array) -> AudioStreamWAV:
+## Builds the jingles in the background, a slice per frame, once no music loop is being built,
+## so a level never ends with a pause while its jingle is made. Returns true while working.
+func _jingle_work(budget: int) -> bool:
+	if _jingle_job.is_empty():
+		for name in ["lose", "win"]:
+			if not _jingles.has(name):
+				_jingle_job = _jingle_start(name)
+				break
+		if _jingle_job.is_empty():
+			return false
+	var job: Dictionary = _jingle_job
+	var notes: Array = job.notes
+	while budget > 0 and job.note < notes.size():
+		var n: Array = notes[job.note]
+		var count: int = int(n[2] * RATE)
+		var to_k: int = mini(count, job.k + budget)
+		budget -= to_k - job.k
+		job.buf = _synth_note(job.buf, n, job.k, to_k, job.state)
+		job.k = to_k
+		if job.k >= count:
+			job.note += 1
+			job.k = 0
+			job.state = {"phase": 0.0, "lfsr": 0x4000, "noise": 1.0}
+	if job.note >= notes.size():
+		_jingles[job.name] = _wav_from(job.buf)
+		_jingle_job = {}
+	return true
+
+
+static func _jingle_start(name: String) -> Dictionary:
+	var notes: Array = JINGLES[name]
+	return {"name": name, "notes": notes, "buf": _synth_buffer(notes), "note": 0, "k": 0,
+		"state": {"phase": 0.0, "lfsr": 0x4000, "noise": 1.0}}
+
+
+static func _synth_buffer(notes: Array) -> PackedFloat32Array:
 	var length: float = 0.0
 	for n in notes:
 		length = maxf(length, n[1] + n[2])
 	var buf := PackedFloat32Array()
 	buf.resize(int((length + 0.1) * RATE))
+	return buf
+
+
+## Renders a short one-shot from note rows.
+static func _synth(notes: Array) -> AudioStreamWAV:
+	var buf: PackedFloat32Array = _synth_buffer(notes)
 	for n in notes:
-		var start: int = int(n[1] * RATE)
-		var count: int = int(n[2] * RATE)
-		var phase: float = 0.0
-		var lfsr: int = 0x4000
-		var noise: float = 1.0
-		for k in count:
-			var prev: float = phase
-			# The last note of the loss jingle sags in pitch, like a sad trombone.
-			var bend: float = 1.0 - 0.06 * float(k) / count if n[3] == "square" and n[2] > 0.5 and n[4] == 0.5 else 1.0
-			phase += n[0] * bend / RATE
-			var frac: float = phase - floorf(phase)
-			var v: float
-			match n[3]:
-				"square":
-					v = 1.0 if frac < n[4] else -1.0
-				"wave":
-					v = roundf((1.0 - 4.0 * absf(frac - 0.5)) * 7.5) / 7.5
-				_:
-					if floorf(phase) != floorf(prev):
-						var bit: int = (lfsr ^ (lfsr >> 1)) & 1
-						lfsr = (lfsr >> 1) | (bit << 14)
-						noise = 1.0 if lfsr & 1 else -1.0
-					v = noise
-			var release: float = clampf((count - k) / (count * 0.1 + 1.0), 0.0, 1.0)
-			buf[start + k] += v * n[5] * release
+		buf = _synth_note(buf, n, 0, int(n[2] * RATE), {"phase": 0.0, "lfsr": 0x4000, "noise": 1.0})
+	return _wav_from(buf)
+
+
+## Adds samples from_k..to_k of one jingle note to buf and returns it (packed arrays are copied
+## on write, so the caller keeps the returned one). state carries phase and noise between calls.
+static func _synth_note(buf: PackedFloat32Array, n: Array, from_k: int, to_k: int, state: Dictionary) -> PackedFloat32Array:
+	var start: int = int(n[1] * RATE)
+	var count: int = int(n[2] * RATE)
+	var freq: float = n[0]
+	var kind: String = n[3]
+	var duty: float = n[4]
+	var volume: float = n[5]
+	# The last note of the loss jingle sags in pitch, like a sad trombone.
+	var sags: bool = kind == "square" and n[2] > 0.5 and n[4] == 0.5
+	var phase: float = state.phase
+	var lfsr: int = state.lfsr
+	var noise: float = state.noise
+	for k in range(from_k, to_k):
+		var prev: float = phase
+		var bend: float = 1.0 - 0.06 * float(k) / count if sags else 1.0
+		phase += freq * bend / RATE
+		var frac: float = phase - floorf(phase)
+		var v: float
+		if kind == "square":
+			v = 1.0 if frac < duty else -1.0
+		elif kind == "wave":
+			v = roundf((1.0 - 4.0 * absf(frac - 0.5)) * 7.5) / 7.5
+		else:
+			if floorf(phase) != floorf(prev):
+				var bit: int = (lfsr ^ (lfsr >> 1)) & 1
+				lfsr = (lfsr >> 1) | (bit << 14)
+				noise = 1.0 if lfsr & 1 else -1.0
+			v = noise
+		var release: float = clampf((count - k) / (count * 0.1 + 1.0), 0.0, 1.0)
+		buf[start + k] += v * volume * release
+	state.phase = phase
+	state.lfsr = lfsr
+	state.noise = noise
+	return buf
+
+
+static func _wav_from(buf: PackedFloat32Array) -> AudioStreamWAV:
 	var data := PackedByteArray()
 	data.resize(buf.size())
 	for i in buf.size():

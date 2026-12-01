@@ -84,6 +84,14 @@ func _initialize() -> void:
 	_test_content_files_are_complete()
 	_test_content_numbers_drive_the_game()
 	_test_pause_button_by_touch()
+	# QA pass
+	_test_suspend_keeps_upgrade_and_shop_choice()
+	_test_damaged_or_old_saves_load_safely()
+	_test_swipe_outside_a_match_is_ignored()
+	_test_long_frame_is_capped_and_focus_loss_pauses()
+	_test_per_frame_chances_match_60fps()
+	_test_jingles_build_in_the_background()
+	_test_rebuild_bar_uses_real_rebuild_time()
 	# Touch
 	_test_tap_flow_title_map_round()
 	_test_swipe_moves_paddle()
@@ -1330,4 +1338,89 @@ func _test_pause_button_by_touch() -> void:
 	game.screen_lock = 0.0
 	_touch(game, game.PAUSE_BUTTON.get_center(), true)
 	_expect(game.paused and game.state == game.State.MAP, "the button should pause on the map too, not start the round")
+	game.free()
+
+
+# ---------------------------------------------------------------- QA pass fixes
+
+func _test_suspend_keeps_upgrade_and_shop_choice() -> void:
+	var game := _game()
+	game.tuning.set_value("points_per_game", 1.0)
+	game.tuning.set_value("best_of", 1.0)
+	_score_point(game, 0)
+	_step(game, 150)
+	_expect(game.state == game.State.UPGRADE, "setup: the upgrade screen should be up")
+	var offered: Array = game.offers.duplicate()
+	game.set_paused(true)
+	game.pause_choose(_pause_id(game, "suspend"))
+	game.title_choose(0)
+	_expect(game.state == game.State.UPGRADE and game.offers == offered, "CONTINUE should come back to the same upgrade choice")
+	game.pick_upgrade(0)
+	game.open_shop()
+	var shop: Array = game.shop_offers.duplicate()
+	game.set_paused(true)
+	game.pause_choose(_pause_id(game, "suspend"))
+	game.title_choose(0)
+	_expect(game.state == game.State.SHOP and game.shop_offers == shop, "CONTINUE should come back to the same shop, not a new roll")
+	game.free()
+
+
+func _test_damaged_or_old_saves_load_safely() -> void:
+	var game := _game()
+	game.run.suspended = {"level": 3, "relics": ["hive", "GONE_RELIC", 7], "stacks": "broken", "foe": 5,
+		"pending_screen": {"screen": "upgrade", "offers": ["GONE_UPGRADE"]}}
+	game.title_choose(0)
+	_expect(game.run.relics == ["hive"] and game.run.stacks.is_empty(), "unknown relics and broken values should be dropped, got %s / %s" % [game.run.relics, game.run.stacks])
+	_expect(game.state == game.State.MAP and game.foe_name() != "", "a pending screen with nothing valid should fall back to the map with an opponent")
+	game.free()
+
+
+func _test_swipe_outside_a_match_is_ignored() -> void:
+	var game := _game()
+	game.tuning.set_value("points_per_game", 1.0)
+	game.tuning.set_value("best_of", 1.0)
+	_touch(game, Vector2(60.0, 100.0), true)
+	_score_point(game, 0)
+	_drag(game, Vector2(60.0, 140.0), Vector2(0.0, 40.0))
+	_expect(game.pending_swipe == 0.0, "a drag outside a match should not build up")
+	game.free()
+
+
+func _test_long_frame_is_capped_and_focus_loss_pauses() -> void:
+	var game := _game()
+	var ball := _playing(game, Vector2(120.0, 80.0), Vector2(100.0, 0.0), 0)
+	game._process(3.0)
+	_expect(ball.pos.x <= 120.0 + 100.0 * game.MAX_STEP + 0.5, "one long frame should move the game by at most MAX_STEP, ball at %s" % ball.pos.x)
+	game._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	_expect(game.paused, "losing focus during a match should pause")
+	game.free()
+
+
+func _test_per_frame_chances_match_60fps() -> void:
+	var game := _game()
+	_expect(is_equal_approx(game.per_frame(0.4, 1.0 / 60.0), 0.4), "at 60 fps the chance is unchanged")
+	_expect(game.per_frame(0.4, 1.0 / 120.0) < 0.4, "at 120 fps each frame gets a smaller chance")
+	game.free()
+
+
+func _test_jingles_build_in_the_background() -> void:
+	var music := _music()
+	music.render_now(1, "map")
+	var frames: int = 0
+	while music._jingles.size() < 2 and frames < 600:
+		music._process(1.0 / 60.0)
+		frames += 1
+	_expect(music._jingles.has("win") and music._jingles.has("lose"), "jingles should get built in the background")
+	_expect(music.jingle(true).data == load("res://scripts/music.gd")._synth(music.JINGLES.win).data, "background jingles match the direct build")
+	music.free()
+
+
+func _test_rebuild_bar_uses_real_rebuild_time() -> void:
+	var game := _game()
+	game.run.relics.append("repair")
+	game.tuning.set_value("unit_hp", 1.0)
+	game.spawn_unit(0, false)
+	var u: Dictionary = game.units[0]
+	game._damage_unit(u)
+	_expect(is_equal_approx(u.rebuild_total, u.rebuild) and u.rebuild_total < game.tuning.get_value("unit_respawn"), "QUICK REPAIR rebuild bar should use the shorter rebuild time")
 	game.free()
