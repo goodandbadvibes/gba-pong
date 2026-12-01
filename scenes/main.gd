@@ -158,6 +158,9 @@ var particles: Array[Dictionary] = []
 var popups: Array[Dictionary] = []
 var blink: float = 0.0
 var rng := RandomNumberGenerator.new()
+## Randomness for purely visual touches (screen shake, burning sparks), kept apart from rng so the
+## gameplay sequence does not depend on how often the screen is drawn.
+var fx_rng := RandomNumberGenerator.new()
 
 # Debug menu
 var menu_open: bool = false
@@ -1534,6 +1537,10 @@ func _tick_paddle_effects(delta: float) -> void:
 			if e.t <= 0.0:
 				effects[side].erase(name)
 		_move_paddle(side, 0.0)
+		# Sparks off a burning paddle. Spawned here, not while drawing, so they stop when paused.
+		if effects[side].has("burn") and fx_rng.randf() < 0.4:
+			particles.append({"pos": Vector2(PADDLE_X[side] + fx_rng.randf_range(0, PADDLE_W), paddle_top(side) + fx_rng.randf_range(0, paddle_height(side))),
+				"vel": Vector2(fx_rng.randf_range(-8, 8), -30.0), "life": 0.3, "color": upgrade_color("flame")})
 
 
 # ---------------------------------------------------------------- effects
@@ -1707,7 +1714,7 @@ func _menu_action(action: String, steps: int = 1) -> void:
 func _draw() -> void:
 	var offset := Vector2.ZERO
 	if shake > 0.0:
-		offset = Vector2(rng.randi_range(-1, 1), rng.randi_range(-1, 1)) * ceilf(shake)
+		offset = Vector2(fx_rng.randi_range(-1, 1), fx_rng.randi_range(-1, 1)) * ceilf(shake)
 	draw_set_transform(offset)
 	draw_rect(Rect2(-8, -8, W + 16, H + 16), BG_FLASH if bg_flash > 0.0 else BG)
 
@@ -1940,9 +1947,6 @@ func _draw_paddle(side: int) -> void:
 	if not effects[side].is_empty() and not flash:
 		var stripe_x: float = rect.position.x + (PADDLE_W - 1 if side == 0 else 0)
 		draw_rect(Rect2(stripe_x, rect.position.y, 1, rect.size.y), effect_color(effects[side].keys()[0]))
-	if effects[side].has("burn") and rng.randf() < 0.4:
-		particles.append({"pos": Vector2(rect.position.x + rng.randf_range(0, PADDLE_W), rect.position.y + rng.randf_range(0, rect.size.y)),
-			"vel": Vector2(rng.randf_range(-8, 8), -30.0), "life": 0.3, "color": upgrade_color("flame")})
 
 
 func upgrade_color(id: String) -> Color:
@@ -1987,11 +1991,27 @@ func _draw_gem(pos: Vector2) -> void:
 		draw_rect(Rect2(pos + Vector2(2, 1), Vector2.ONE), WHITE)
 
 
+## Draws a 5x5 icon as one tinted texture (rendered once per icon, like the pixel font).
 func draw_icon(rows: Array, pos: Vector2, color: Color, scale: int = 1) -> void:
+	draw_texture_rect(_icon_texture(rows), Rect2(pos, Vector2(5, 5) * scale), false, color)
+
+
+static var _icon_cache: Dictionary = {}
+
+
+static func _icon_texture(rows: Array) -> Texture2D:
+	var key: String = "".join(rows)
+	var cached: Texture2D = _icon_cache.get(key)
+	if cached:
+		return cached
+	var img := Image.create_empty(5, 5, false, Image.FORMAT_LA8)
 	for row in 5:
 		for col in 5:
 			if rows[row][col] == "1":
-				draw_rect(Rect2(pos.x + col * scale, pos.y + row * scale, scale, scale), color)
+				img.set_pixel(col, row, Color.WHITE)
+	var tex := ImageTexture.create_from_image(img)
+	_icon_cache[key] = tex
+	return tex
 
 
 ## The rope: a line along the very top that fills until power-ups start coming faster, then blinks.

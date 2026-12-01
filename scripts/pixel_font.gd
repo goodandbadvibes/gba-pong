@@ -55,16 +55,43 @@ static func width(text: String, scale: int = 1) -> int:
 
 
 ## Draws text on canvas; x is the left edge, center or right edge depending on align.
+## Each distinct text is rendered once into a small white texture (see _texture) and then drawn
+## as one tinted texture, instead of one rectangle per lit pixel.
 static func draw(canvas: CanvasItem, text: String, x: int, y: int, scale: int, color: Color, align: Align = Align.LEFT) -> void:
 	var left: int = x
 	if align == Align.CENTER:
 		left = x - width(text, scale) / 2
 	elif align == Align.RIGHT:
 		left = x - width(text, scale)
-	for ch in text.to_upper():
+	var tex: Texture2D = _texture(text.to_upper())
+	if tex:
+		canvas.draw_texture_rect(tex, Rect2(left, y, tex.get_width() * scale, 5 * scale), false, color)
+
+
+const CACHE_MAX := 512
+static var _cache: Dictionary = {}
+
+
+## White-on-transparent texture of a text at scale 1, cached. Drawn with nearest filtering
+## (the project default) at whole-number scales, it matches the per-pixel drawing exactly.
+static func _texture(text: String) -> Texture2D:
+	var cached: Texture2D = _cache.get(text)
+	if cached:
+		return cached
+	var w: int = width(text)
+	if w <= 0:
+		return null
+	if _cache.size() >= CACHE_MAX:
+		_cache.clear()
+	var img := Image.create_empty(w, 5, false, Image.FORMAT_LA8)
+	var left: int = 0
+	for ch in text:
 		var glyph: Array = GLYPHS.get(ch, GLYPHS[" "])
 		for row in 5:
 			for col in 3:
 				if glyph[row][col] == "1":
-					canvas.draw_rect(Rect2(left + col * scale, y + row * scale, scale, scale), color)
-		left += 4 * scale
+					img.set_pixel(left + col, row, Color.WHITE)
+		left += 4
+	var tex := ImageTexture.create_from_image(img)
+	_cache[text] = tex
+	return tex
