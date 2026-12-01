@@ -412,7 +412,10 @@ func _jingle_work(budget: int) -> bool:
 		var count: int = int(n[2] * RATE)
 		var to_k: int = mini(count, job.k + budget)
 		budget -= to_k - job.k
-		job.buf = _synth_note(job.buf, n, job.k, to_k, job.state)
+		# Taken out of the job first, so the buffer is extended in place rather than copied.
+		var buf: PackedFloat32Array = job.buf
+		job.buf = PackedFloat32Array()
+		job.buf = _synth_note(buf, n, job.k, to_k, job.state)
 		job.k = to_k
 		if job.k >= count:
 			job.note += 1

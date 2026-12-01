@@ -882,6 +882,7 @@ func shop_choose(index: int) -> void:
 ## Advances the game by delta seconds. dir is the player's input: -1 up, 1 down, 0 none.
 func simulate(delta: float, dir: float) -> void:
 	_update_effects(delta)
+	_spark_burning_paddles(delta)
 	if state == State.ROUND_END:
 		transition -= delta
 		if transition <= 0.0:
@@ -1607,7 +1608,12 @@ func _tick_paddle_effects(delta: float) -> void:
 			if e.t <= 0.0:
 				effects[side].erase(name)
 		_move_paddle(side, 0.0)
-		# Sparks off a burning paddle. Spawned here, not while drawing, so they stop when paused.
+
+
+## Sparks off a burning paddle, whenever the game isn't paused (also during hit pauses and the
+## round-end banner). Spawned here, not while drawing, so they stop when paused.
+func _spark_burning_paddles(delta: float) -> void:
+	for side in 2:
 		if effects[side].has("burn") and fx_rng.randf() < per_frame(0.4, delta):
 			particles.append({"pos": Vector2(PADDLE_X[side] + fx_rng.randf_range(0, PADDLE_W), paddle_top(side) + fx_rng.randf_range(0, paddle_height(side))),
 				"vel": Vector2(fx_rng.randf_range(-8, 8), -30.0), "life": 0.3, "color": upgrade_color("flame")})
@@ -1995,11 +2001,11 @@ func _draw_trail(ball: Ball) -> void:
 		var s: float = BALL - 1 - i * 0.5
 		var c: Color = MID if i < 2 else DIM
 		if ball.flame:
-			c = upgrade_color("flame") if i < 2 else Color8(160, 48, 16)
+			c = upgrade_color("flame") if i < 2 else Color(160 / 255.0, 48 / 255.0, 16 / 255.0)
 		elif ball.slime:
-			c = upgrade_color("slime") if i < 2 else Color8(48, 120, 32)
+			c = upgrade_color("slime") if i < 2 else Color(48 / 255.0, 120 / 255.0, 32 / 255.0)
 		elif ball.venom:
-			c = upgrade_color("venom") if i < 2 else Color8(88, 48, 128)
+			c = upgrade_color("venom") if i < 2 else Color(88 / 255.0, 48 / 255.0, 128 / 255.0)
 		draw_rect(Rect2((ball.trail[i] + Vector2.ONE * (BALL - s) / 2.0).round(), Vector2(s, s).round()), c)
 
 

@@ -70,6 +70,9 @@ static func draw(canvas: CanvasItem, text: String, x: int, y: int, scale: int, c
 
 const CACHE_MAX := 512
 static var _cache: Dictionary = {}
+## The previous cache generation: kept alive until the next turnover, so textures already queued
+## for drawing this frame are never freed mid-frame.
+static var _old: Dictionary = {}
 
 
 ## White-on-transparent texture of a text at scale 1, cached. Drawn with nearest filtering
@@ -78,11 +81,16 @@ static func _texture(text: String) -> Texture2D:
 	var cached: Texture2D = _cache.get(text)
 	if cached:
 		return cached
+	cached = _old.get(text)
+	if cached:
+		_cache[text] = cached
+		return cached
 	var w: int = width(text)
 	if w <= 0:
 		return null
 	if _cache.size() >= CACHE_MAX:
-		_cache.clear()
+		_old = _cache
+		_cache = {}
 	var img := Image.create_empty(w, 5, false, Image.FORMAT_LA8)
 	var left: int = 0
 	for ch in text:

@@ -88,6 +88,11 @@ function writeSite(dir) {
 }
 
 if (dryRunDir) {
+  // Old files are pruned from the folder, so only ever write into an empty one or an earlier preview.
+  if (existsSync(dryRunDir) && readdirSync(dryRunDir).length > 0 && !existsSync(join(dryRunDir, "packs.txt"))) {
+    console.error(`${dryRunDir} is not empty and not an earlier preview; pick an empty folder.`);
+    process.exit(1);
+  }
   mkdirSync(dryRunDir, { recursive: true });
   writeSite(dryRunDir);
   console.log(`Wrote the site to ${dryRunDir} (${engineName}, ${packName}).`);

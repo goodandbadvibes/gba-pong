@@ -7,9 +7,9 @@ const Content := preload("res://scripts/content.gd")
 ## Loaded from content/opponents.cfg.
 static var _data: Dictionary = Content.table("opponents")
 static var NAMES: Array = _data.get("opponents", {}).get("names", ["CPU"])
-static var COLORS: Array = _data.get("opponents", {}).get("colors", [Color8(248, 72, 112)])
+static var COLORS: Array = _data.get("opponents", {}).get("colors", [Color(248 / 255.0, 72 / 255.0, 112 / 255.0)])
 static var BOSSES: Array = _data.get("bosses", {}).get("names", ["BOSS"])
-static var BOSS_COLOR: Color = _data.get("bosses", {}).get("color", Color8(248, 56, 56))
+static var BOSS_COLOR: Color = _data.get("bosses", {}).get("color", Color(248 / 255.0, 56 / 255.0, 56 / 255.0))
 
 
 ## A new opponent for a level, never the same name or color as the previous one.

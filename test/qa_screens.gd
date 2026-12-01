@@ -53,7 +53,7 @@ func _setup(name: String) -> void:
 		"map":
 			game.start_run()
 			game.run.level = 4
-			game.run.foe = {"name": "VOLT VIPER", "color": Color8(120, 200, 248)}
+			game.run.foe = {"name": "VOLT VIPER", "color": Color(120 / 255.0, 200 / 255.0, 248 / 255.0)}
 			game.run.stacks = {"flame": 2, "magnet": 1, "turret": 1, "venom": 1}
 			game.run.cpu_stacks = {"slime": 1, "wingman": 1}
 			game.run.relics.assign(["hive", "splitter", "momentum"])

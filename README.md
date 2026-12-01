@@ -132,6 +132,11 @@ npx http-server build/web -p 8139      # in PowerShell: npx.cmd http-server buil
 
 Then open http://localhost:8139.
 
+The Web export uses a trimmed engine (`export_templates/web_release_trimmed.zip`, about 4.4 MB
+gzipped instead of 10 MB): 2D, GDScript and audio only, without deprecated APIs. If the game ever
+needs something it leaves out, rebuild it with `tools/build-web-template.sh` (see the top of the
+script) or remove `custom_template/release` from `export_presets.cfg` to use the stock engine.
+
 Publish to GitHub Pages (after exporting). The title and pause screens show the build, so you can
 check which version a browser is running:
 
@@ -143,6 +148,9 @@ node tools/deploy-pages.mjs
 
 ```
 godot --headless --path . -s res://test/test_rules.gd   # rule tests
+godot --headless --path . -s res://test/qa_replay.gd    # seeded state trace (compare before/after a change)
+SHOT_DIR=<folder> godot --path . -s res://test/qa_screens.gd --resolution 240x160   # screenshots of every screen
+godot --headless --path . -s res://test/qa_music.gd     # hashes of every music loop and jingle
 ```
 
 Game code: `scenes/main.gd` (court, rounds, power-ups, upgrades in play, debug menu),

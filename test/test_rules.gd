@@ -1117,7 +1117,7 @@ func _test_each_level_has_a_named_opponent() -> void:
 
 func _test_suspended_run_keeps_foe_and_drops_unknown_upgrades() -> void:
 	var game := _game()
-	game.run.foe = {"name": "BIT BARON", "color": Color8(120, 200, 248)}
+	game.run.foe = {"name": "BIT BARON", "color": Color(120 / 255.0, 200 / 255.0, 248 / 255.0)}
 	game.run.stacks = {"long": 2}
 	game.run.suspend()
 	game.run.suspended["stacks"]["swift"] = 2
